@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { 
+  activeCustomerMiddleware,
   register,
   requestOtp,
   verifyOtpAndLogin, 
@@ -40,6 +41,7 @@ router.post('/auth/verify-otp', verifyOtpAndLogin);
 // Protected routes
 router.use(authMiddleware);
 router.use(roleMiddleware([Role.CUSTOMER]));
+router.use(activeCustomerMiddleware);
 
 // 2. Profile
 router.get('/profile', getProfile);

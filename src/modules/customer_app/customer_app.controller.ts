@@ -5,6 +5,7 @@ import crypto from 'crypto';
 import { generateNextCustomerId, formatCustomerId, formatTransactionId } from '../../utils/idGenerator';
 import { checkStationGeofence } from '../../utils/geofence';
 import { notifyAdmins } from '../notification/notification.service';
+import { AuthRequest } from '../../middlewares/auth.middleware';
 
 
 // In-memory store for OTPs (For production, consider using Redis)
@@ -126,35 +127,86 @@ export const register = async (req: Request, res: Response, next: NextFunction) 
   }
 };
 
-// 1. Request OTP (Only existing CUSTOMER users)
+// Middleware to ensure currently authenticated customer is still ACTIVE and not deleted
+export const activeCustomerMiddleware = async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    const userId = req.user?.userId;
+    if (!userId) {
+      return res.status(401).json({ success: false, message: 'Unauthorized' });
+    }
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: {
+        status: true,
+        customerProfile: { select: { isDeleted: true } },
+      },
+    });
+    if (!user || user.customerProfile?.isDeleted || user.status !== 'ACTIVE') {
+      return res.status(401).json({
+        success: false,
+        code: 'ACCOUNT_INACTIVE',
+        message: 'Your account is inactive. Please contact the administrator.',
+      });
+    }
+    next();
+  } catch (error) {
+    next(error);
+  }
+};
+
+// Helper: find customer by exact mobile first, falling back to 91-stripped / 91-prefixed variants
+const findCustomerUserByMobile = async (rawMobile: string) => {
+  const cleanMobile = String(rawMobile || '').trim();
+  const without91 =
+    cleanMobile.startsWith('91') && cleanMobile.length > 10 ? cleanMobile.slice(2) : cleanMobile;
+  const with91 = cleanMobile.startsWith('91') ? cleanMobile : `91${cleanMobile}`;
+
+  const exact = await prisma.user.findFirst({
+    where: { role: 'CUSTOMER', mobile: cleanMobile },
+    include: { customerProfile: { include: { group: true } } },
+  });
+  if (exact && !exact.customerProfile?.isDeleted) {
+    return exact;
+  }
+
+  const variants = Array.from(new Set([without91, with91].filter((m) => m && m !== cleanMobile)));
+  if (variants.length > 0) {
+    const variantMatch = await prisma.user.findFirst({
+      where: {
+        role: 'CUSTOMER',
+        mobile: { in: variants },
+        customerProfile: { isDeleted: false },
+      },
+      include: { customerProfile: { include: { group: true } } },
+    });
+    if (variantMatch) {
+      return variantMatch;
+    }
+  }
+
+  return exact;
+};
+
+// 1. Request OTP (Only existing ACTIVE CUSTOMER users)
 export const requestOtp = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { mobile } = req.body;
     console.log(`\n[requestOtp] Incoming request for mobile: ${mobile}`);
 
     const cleanMobile = String(mobile || '').trim();
-    const without91 = cleanMobile.startsWith('91') && cleanMobile.length > 10 ? cleanMobile.slice(2) : cleanMobile;
-    const with91 = cleanMobile.startsWith('91') ? cleanMobile : `91${cleanMobile}`;
+    const user = await findCustomerUserByMobile(cleanMobile);
 
-    // Check if customer exists in the database (handle both raw and 91 prefixed)
-    const user = await prisma.user.findFirst({
-      where: {
-        role: 'CUSTOMER',
-        OR: [
-          { mobile: cleanMobile },
-          { mobile: without91 },
-          { mobile: with91 }
-        ]
-      }
-    });
-
-    if (!user) {
+    if (!user || user.customerProfile?.isDeleted) {
       console.warn(`[requestOtp] Customer not found for: ${cleanMobile}`);
       return res.status(404).json({ success: false, message: 'Customer not found. Please register first.' });
     }
 
     if (user.status !== 'ACTIVE') {
-      return res.status(403).json({ success: false, message: 'Account is pending approval or suspended.' });
+      const msg =
+        user.status === 'PENDING'
+          ? 'Account is pending approval.'
+          : 'Your account is inactive. Please contact the administrator.';
+      return res.status(403).json({ success: false, code: 'ACCOUNT_INACTIVE', message: msg });
     }
 
     // Generate a 4-digit OTP
@@ -206,20 +258,18 @@ export const verifyOtpAndLogin = async (req: Request, res: Response, next: NextF
     otpStore.delete(without91);
     otpStore.delete(with91);
 
-    let user = await prisma.user.findFirst({
-      where: {
-        role: 'CUSTOMER',
-        OR: [
-          { mobile: cleanMobile },
-          { mobile: without91 },
-          { mobile: with91 }
-        ]
-      },
-      include: { customerProfile: true }
-    });
+    const user = await findCustomerUserByMobile(cleanMobile);
 
-    if (!user) {
+    if (!user || user.customerProfile?.isDeleted) {
       return res.status(404).json({ success: false, message: 'Customer not found.' });
+    }
+
+    if (user.status !== 'ACTIVE') {
+      const msg =
+        user.status === 'PENDING'
+          ? 'Account is pending approval.'
+          : 'Your account is inactive. Please contact the administrator.';
+      return res.status(403).json({ success: false, code: 'ACCOUNT_INACTIVE', message: msg });
     }
 
     const { accessToken, refreshToken } = generateTokens(user.id, user.role);

@@ -22,7 +22,7 @@ export const login = async (req: Request, res: Response, next: NextFunction) => 
       include: { workerProfile: true }
     });
 
-    if (!user || !user.password) {
+    if (!user || !user.password || user.workerProfile?.isDeleted) {
       return res.status(401).json({ success: false, message: 'Invalid credentials' });
     }
 
@@ -32,7 +32,13 @@ export const login = async (req: Request, res: Response, next: NextFunction) => 
     }
 
     if (user.status !== 'ACTIVE') {
-      return res.status(403).json({ success: false, message: 'Account is pending approval or suspended' });
+      const msg =
+        user.status === 'SUSPENDED'
+          ? 'Your account has been suspended. Please contact the administrator.'
+          : user.status === 'PENDING'
+            ? 'Your account is pending approval. Please contact the administrator.'
+            : 'Your account is inactive. Please contact the administrator.';
+      return res.status(403).json({ success: false, code: 'ACCOUNT_INACTIVE', message: msg });
     }
 
     const { accessToken, refreshToken } = generateTokens(user.id, user.role);

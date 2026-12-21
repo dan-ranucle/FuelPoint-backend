@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import {
+  activeWorkerMiddleware,
   requestOtp,
   verifyOtpAndLogin,
   scanCustomerQR,
@@ -51,6 +52,7 @@ router.post('/auth/logout', (_req, res) => res.status(200).json({ success: true,
 // Apply authentication & role verification for all routes below
 router.use(authMiddleware);
 router.use(roleMiddleware([Role.WORKER]));
+router.use(activeWorkerMiddleware);
 
 // Advertisements (bottom ticker)
 router.get('/advertisements', getActiveAdvertisements('WORKER'));

@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { login, getProfile, scanQR, redeemTransaction, cancelTransaction, getTransactions, getTodaySummary } from './worker.controller';
 import { authMiddleware } from '../../middlewares/auth.middleware';
 import { roleMiddleware } from '../../middlewares/role.middleware';
+import { activeWorkerMiddleware } from '../worker_app/worker_app.controller';
 import { Role, AppType } from '@prisma/client';
 import {
   getUserNotifications,
@@ -22,6 +23,7 @@ router.post('/auth/login', login);
 
 router.use(authMiddleware);
 router.use(roleMiddleware([Role.WORKER]));
+router.use(activeWorkerMiddleware);
 
 router.get('/advertisements', getActiveAdvertisements('WORKER'));
 

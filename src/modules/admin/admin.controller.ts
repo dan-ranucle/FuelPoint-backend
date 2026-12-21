@@ -8,6 +8,76 @@ import { generateNextWorkerId, generateNextCustomerId } from '../../utils/idGene
 import crypto from 'crypto';
 import { sendPasswordResetEmail } from '../../utils/email';
 import { ADMIN_INBOX_WHERE } from '../notification/notification.service';
+import { sendPushToTokens } from '../../services/firebase.service';
+
+const notifyAndRevokeInactiveCustomerDevices = async (userId: string) => {
+  try {
+    const tokens = await prisma.deviceToken.findMany({
+      where: { userId, active: true, appType: 'CUSTOMER' },
+      select: { token: true },
+    });
+    if (tokens.length > 0) {
+      await sendPushToTokens(
+        tokens.map((t) => t.token),
+        {
+          title: '',
+          body: '',
+          dataOnly: true,
+          data: {
+            type: 'ACCOUNT_INACTIVE',
+            actionType: 'FORCE_LOGOUT',
+          },
+        },
+      ).catch(() => {});
+      await prisma.deviceToken.updateMany({
+        where: { userId, active: true, appType: 'CUSTOMER' },
+        data: { active: false },
+      });
+    }
+  } catch (err) {
+    console.warn('[Admin] Failed to revoke inactive customer device tokens:', err);
+  }
+};
+
+
+const notifyAndRevokeInactiveWorkerDevices = async (userId: string, status?: string) => {
+  try {
+    const normalizedStatus = (status || 'INACTIVE').toUpperCase();
+    const message =
+      normalizedStatus === 'SUSPENDED'
+        ? 'Your account has been suspended. Please contact the administrator.'
+        : normalizedStatus === 'PENDING'
+          ? 'Your account is pending approval. Please contact the administrator.'
+          : 'Your account is inactive. Please contact the administrator.';
+
+    const tokens = await prisma.deviceToken.findMany({
+      where: { userId, active: true, appType: 'WORKER' },
+      select: { token: true },
+    });
+    if (tokens.length > 0) {
+      await sendPushToTokens(
+        tokens.map((t) => t.token),
+        {
+          title: '',
+          body: '',
+          dataOnly: true,
+          data: {
+            type: 'ACCOUNT_INACTIVE',
+            actionType: 'FORCE_LOGOUT',
+            status: normalizedStatus,
+            message,
+          },
+        },
+      ).catch(() => {});
+      await prisma.deviceToken.updateMany({
+        where: { userId, active: true, appType: 'WORKER' },
+        data: { active: false },
+      });
+    }
+  } catch (err) {
+    console.warn('[Admin] Failed to revoke inactive worker device tokens:', err);
+  }
+};
 
 
 // In-memory rate limiting map for forgot password requests (max 5 requests per 15 mins per IP/email)
@@ -959,6 +1029,8 @@ export const updateWorker = async (req: Request, res: Response, next: NextFuncti
       }
     }
 
+    const nextStatus = status ? status.toUpperCase() : undefined;
+
     const updatedWorker = await prisma.workerProfile.update({
       where: { id },
       data: {
@@ -970,12 +1042,16 @@ export const updateWorker = async (req: Request, res: Response, next: NextFuncti
             ...(cleanEmail !== undefined && { email: cleanEmail }),
             ...(cleanMobile !== undefined && { mobile: cleanMobile }),
             ...(hashedPassword && { password: hashedPassword }),
-            ...(status && { status: status.toUpperCase() })
+            ...(nextStatus && { status: nextStatus })
           }
         }
       },
       include: { user: true, station: true }
     });
+
+    if (nextStatus && nextStatus !== 'ACTIVE') {
+      void notifyAndRevokeInactiveWorkerDevices(workerProfile.userId, nextStatus);
+    }
 
     res.status(200).json({ success: true, data: updatedWorker });
   } catch (error) {
@@ -1006,6 +1082,8 @@ export const deleteWorker = async (req: Request, res: Response, next: NextFuncti
         data: { status: 'INACTIVE' }
       })
     ]);
+
+    void notifyAndRevokeInactiveWorkerDevices(workerProfile.userId, 'INACTIVE');
 
     res.status(200).json({ success: true, message: 'Worker deleted successfully' });
   } catch (error) {
@@ -1510,6 +1588,9 @@ export const updateCustomer = async (req: Request, res: Response, next: NextFunc
         },
         include: { user: true, group: true }
       });
+      if (userStatus && userStatus !== 'ACTIVE') {
+        void notifyAndRevokeInactiveCustomerDevices(profile.userId);
+      }
       res.status(200).json({ success: true, data: updated });
     } catch (error) { next(error); }
   };
@@ -1523,6 +1604,7 @@ export const deleteCustomer = async (req: Request, res: Response, next: NextFunc
         prisma.customerProfile.update({ where: { id }, data: { isDeleted: true } }),
         prisma.user.update({ where: { id: profile.userId }, data: { status: 'INACTIVE' } })
       ]);
+      void notifyAndRevokeInactiveCustomerDevices(profile.userId);
       res.status(200).json({ success: true, message: 'Customer deleted' });
     } catch (error) { next(error); }
   };

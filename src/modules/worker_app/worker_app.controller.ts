@@ -5,6 +5,47 @@ import prisma from '../../utils/prisma';
 import { generateTokens } from '../../utils/jwt';
 import { generateNextTransactionId } from '../../utils/idGenerator';
 import { ensureDefaultShifts } from '../admin/shift.controller';
+import { AuthRequest } from '../../middlewares/auth.middleware';
+
+const getInactiveWorkerMessage = (status?: string | null): string => {
+  const normalized = String(status || '').toUpperCase();
+  if (normalized === 'SUSPENDED') {
+    return 'Your account has been suspended. Please contact the administrator.';
+  }
+  if (normalized === 'PENDING') {
+    return 'Your account is pending approval. Please contact the administrator.';
+  }
+  return 'Your account is inactive. Please contact the administrator.';
+};
+
+/**
+ * Middleware to ensure the currently authenticated worker is still ACTIVE and not deleted.
+ */
+export const activeWorkerMiddleware = async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    const userId = req.user?.userId;
+    if (!userId) {
+      return res.status(401).json({ success: false, message: 'Unauthorized' });
+    }
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: {
+        status: true,
+        workerProfile: { select: { isDeleted: true } },
+      },
+    });
+    if (!user || user.workerProfile?.isDeleted || user.status !== 'ACTIVE') {
+      return res.status(401).json({
+        success: false,
+        code: 'ACCOUNT_INACTIVE',
+        message: getInactiveWorkerMessage(user?.status),
+      });
+    }
+    next();
+  } catch (error) {
+    next(error);
+  }
+};
 
 const resolveWorkerShiftMeta = async (shiftValue?: string | null) => {
   const trimmed = String(shiftValue ?? '').trim();
@@ -86,10 +127,11 @@ export const requestOtp = async (req: Request, res: Response, next: NextFunction
     
     // Check if worker exists in the database
     const user = await prisma.user.findFirst({
-      where: { mobile, role: 'WORKER' }
+      where: { mobile, role: 'WORKER' },
+      include: { workerProfile: { select: { isDeleted: true } } }
     });
 
-    if (!user) {
+    if (!user || user.workerProfile?.isDeleted) {
       return res.status(404).json({
         success: false,
         message: 'Mobile number is not registered. Please contact your station admin.',
@@ -97,7 +139,11 @@ export const requestOtp = async (req: Request, res: Response, next: NextFunction
     }
 
     if (user.status !== 'ACTIVE') {
-      return res.status(403).json({ success: false, message: 'Account is pending approval or suspended.' });
+      return res.status(403).json({
+        success: false,
+        code: 'ACCOUNT_INACTIVE',
+        message: getInactiveWorkerMessage(user.status),
+      });
     }
 
     // Generate a 4-digit OTP
@@ -150,8 +196,16 @@ export const verifyOtpAndLogin = async (req: Request, res: Response, next: NextF
       include: { workerProfile: true }
     });
 
-    if (!user) {
+    if (!user || user.workerProfile?.isDeleted) {
       return res.status(404).json({ success: false, message: 'Worker not found.' });
+    }
+
+    if (user.status !== 'ACTIVE') {
+      return res.status(403).json({
+        success: false,
+        code: 'ACCOUNT_INACTIVE',
+        message: getInactiveWorkerMessage(user.status),
+      });
     }
 
     // Generate JWT Tokens
@@ -167,6 +221,7 @@ export const verifyOtpAndLogin = async (req: Request, res: Response, next: NextF
           ? {
               ...user.workerProfile,
               ...shiftMeta,
+              status: user.status,
             }
           : null,
       }
@@ -838,6 +893,7 @@ export const getWorkerProfile = async (req: Request, res: Response, next: NextFu
     const profileData = {
       ...user.workerProfile,
       ...shiftMeta,
+      status: user.status,
       customId: user.workerProfile.customId || 'N/A',
       mobile: user.mobile,
       email: user.email,
