@@ -54,16 +54,26 @@ export const register = async (req: Request, res: Response, next: NextFunction) 
   try {
     const { mobile, email, fullName, vehicle } = req.body;
 
-    if (!mobile || !fullName) {
+    const cleanMobile = String(mobile || '').trim();
+    const cleanName = String(fullName || '').trim();
+    const cleanEmail = email && typeof email === 'string' && email.trim() ? email.trim() : null;
+
+    if (!cleanMobile || !cleanName) {
       return res.status(400).json({ success: false, message: 'Mobile and Full Name are required.' });
     }
 
-    // Check if user already exists
+    const without91 =
+      cleanMobile.startsWith('91') && cleanMobile.length > 10 ? cleanMobile.slice(2) : cleanMobile;
+    const with91 = cleanMobile.startsWith('91') ? cleanMobile : `91${cleanMobile}`;
+
+    // Check if user already exists (only match email if actually provided)
     const existingUser = await prisma.user.findFirst({
       where: {
         OR: [
-          { mobile },
-          { email: email || undefined }
+          { mobile: cleanMobile },
+          { mobile: without91 },
+          { mobile: with91 },
+          ...(cleanEmail ? [{ email: cleanEmail }] : []),
         ]
       }
     });
@@ -82,14 +92,14 @@ export const register = async (req: Request, res: Response, next: NextFunction) 
     // Create User and CustomerProfile
     const user = await prisma.user.create({
       data: {
-        mobile,
-        email: email || null,
+        mobile: cleanMobile,
+        email: cleanEmail,
         role: 'CUSTOMER',
         status: 'ACTIVE',
         customerProfile: {
           create: {
             customId,
-            fullName,
+            fullName: cleanName,
             vehicle: vehicle || null,
             groupId: defaultGroup?.id
           } as any
@@ -102,7 +112,7 @@ export const register = async (req: Request, res: Response, next: NextFunction) 
     await notifyAdmins({
       type: 'registration',
       title: 'New Customer Registered',
-      message: `${fullName} (${mobile}) has registered on the app.`,
+      message: `${cleanName} (${cleanMobile}) has registered on the app.`,
       data: { customerId: (user as any).customerProfile?.id || user.id },
     }).catch((err) => console.error('[Notification] Admin registration notify failed:', err));
 

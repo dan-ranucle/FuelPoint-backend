@@ -1079,7 +1079,7 @@ export const deleteWorker = async (req: Request, res: Response, next: NextFuncti
       }),
       prisma.user.update({
         where: { id: workerProfile.userId },
-        data: { status: 'INACTIVE' }
+        data: { status: 'INACTIVE', mobile: null, email: null }
       })
     ]);
 
@@ -1599,10 +1599,10 @@ export const deleteCustomer = async (req: Request, res: Response, next: NextFunc
     try {
       const id = req.params.id as string;
       const profile = await prisma.customerProfile.findUnique({ where: { id } });
-      if (!profile) return res.status(404).json({ success: false, message: 'Customer not found' });
+      if (!profile || profile.isDeleted) return res.status(404).json({ success: false, message: 'Customer not found' });
       await prisma.$transaction([
         prisma.customerProfile.update({ where: { id }, data: { isDeleted: true } }),
-        prisma.user.update({ where: { id: profile.userId }, data: { status: 'INACTIVE' } })
+        prisma.user.update({ where: { id: profile.userId }, data: { status: 'INACTIVE', mobile: null, email: null } })
       ]);
       void notifyAndRevokeInactiveCustomerDevices(profile.userId);
       res.status(200).json({ success: true, message: 'Customer deleted' });
